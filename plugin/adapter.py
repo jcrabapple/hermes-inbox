@@ -206,7 +206,7 @@ class HermesInboxAdapter(BasePlatformAdapter):
         self._token = _resolve_token(extra)
         self._running = False
 
-    async def connect(self) -> bool:
+    async def connect(self, *, is_reconnect: bool = False) -> bool:
         self._url = _resolve_url(getattr(self.config, "extra", None) or {})
         self._token = _resolve_token(getattr(self.config, "extra", None) or {})
         if not self._token:
