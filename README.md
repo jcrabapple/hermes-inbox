@@ -45,6 +45,7 @@ place, keeps its own copy, and lets you triage it like email: read, star, archiv
 | **Delegations** | `async_delegations` in every profile's `state.db` | result that never reached its chat |
 | **Processes** | `processes.json` in every profile | background process left in the registry after it died |
 | **Notes** | `hermes-inbox post …` or `POST /api/notes` from any script | note |
+| **Deliveries** | `hermes-inbox deliver …`, `POST /api/deliveries`, or the bundled `hermes-inbox-delivery` Hermes Agent plugin | delivered HTML/Markdown digest or report |
 
 Hermes databases are opened **read-only**. Nothing under your Hermes home is ever written.
 
@@ -221,6 +222,29 @@ curl -H "Authorization: Bearer $(hermes-inbox token --show)" \
 `level` is `info`, `attention`, `warning` or `error`; anything other than `info` shows
 under Needs attention.
 
+## Android App & Direct Hermes Cron Delivery
+
+For native Android notifications, Quiet Hours, Digest windows, per-job rules, and a dedicated **Digests** reading tab, pair the standalone FOSS Android client **[hermes-inbox-android](https://github.com/jcrabapple/hermes-inbox-android)** with this server (`v2.7.0+`).
+
+1. **Optional E2EE push extra:** Install with `pipx install "hermes-inbox[push] @ git+https://github.com/jcrabapple/hermes-inbox.git"` (adds `cryptography>=42` for RFC 8291 `aes128gcm` UnifiedPush payloads; without it, push falls back to stdlib HMAC wake-tickles).
+2. **Pair your phone:** Mint a 5-minute single-use pairing code (your master token never enters the phone):
+   ```bash
+   hermes-inbox pair-qr --url https://inbox.example.com
+   ```
+3. **Deliver full HTML/Markdown digests directly from Hermes Agent (optional):**
+   The bundled [`plugin/`](plugin/) directory provides a Hermes Agent platform adapter (`hermes_inbox`) and agent tool (`hermes_inbox_deliver`) so cron jobs can deliver full reports into the dedicated **Digests** section instead of only logging delivery confirmations:
+   ```bash
+   ln -sfn /path/to/hermes-inbox/plugin ~/.hermes/plugins/hermes-inbox-delivery
+   hermes plugins enable hermes-inbox-delivery
+   printf '\nHERMES_INBOX_URL=http://127.0.0.1:8941\nHERMES_INBOX_HOME_CHANNEL=report\n' >> ~/.hermes/.env
+   ```
+   The plugin auto-reads `~/.config/hermes-inbox/token` if `HERMES_INBOX_TOKEN` is unset. Then route any cron job or script directly:
+   ```bash
+   hermes cron edit <job_id> --deliver hermes_inbox:digest
+   # Or from any script:
+   hermes-inbox deliver "Weekly HN Report" --file ./digest.html --html --category digest --group "Weekly HN Report"
+   ```
+
 ## HTTP API
 
 Authenticate with `Authorization: Bearer <token>` or the session cookie. Writes need a
@@ -235,6 +259,11 @@ JSON body.
 | `POST` | `/api/items/<id>` | `{"read": bool, "starred": bool, "archived": bool, "snoozed_until": epoch}`. `snoozed_until: null` brings it back; a past time is rejected |
 | `POST` | `/api/bulk` | `{"action": "read"\|"unread"\|"archive"\|"unarchive", "ids": [...] \| "filter": {...}}` |
 | `POST` | `/api/notes` | Create a note |
+| `POST` | `/api/deliveries` | Ingest a rich HTML/Markdown digest or report (`source=delivery`) |
+| `POST` | `/api/devices/pair` | Exchange a single-use `pair_code` for a scoped mobile device token |
+| `GET` | `/api/sync?since_rev=0&limit=200` | Monotonic delta sync for mobile clients |
+| `GET` | `/api/events` | Server-Sent Events (SSE) live update stream |
+| `GET`/`POST` | `/api/rules`, `/api/rules/jobs/<profile>/<id>`, `/api/rules/mute` | Inspect or update Quiet Hours, Digests, global mute, and per-job notification rules |
 | `POST` | `/api/reindex` | Index now |
 | `GET` | `/api/jobs` | Cron jobs from every profile's `jobs.json` |
 | `GET` | `/api/usage?days=30` | Cost and tokens per job, model and day, plus storage and retention status (`days=0` for all time) |
@@ -247,6 +276,10 @@ JSON body.
 hermes-inbox [--hermes-home DIR] serve [--host H] [--port P]
 hermes-inbox index          one index pass, prints how many new items it found
 hermes-inbox post TITLE [-b BODY | -] [--level L] [--group NAME] [--link URL]
+hermes-inbox deliver [TITLE] [-b BODY | -f FILE | -] [--html|--markdown] [--category digest|report|briefing|alert] [--group NAME]
+hermes-inbox pair-qr [--url https://your-host]       mint a 5-minute single-use mobile pairing code
+hermes-inbox devices list | revoke DEVICE_ID         manage paired mobile devices
+hermes-inbox rules show | set-job | mute-all | flush-digest
 hermes-inbox stats          item counts per source
 hermes-inbox doctor         check sources, database and config; exit 1 on failure
 hermes-inbox retitle        recompute run subjects after changing the subject rules
