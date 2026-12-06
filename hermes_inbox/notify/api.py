@@ -891,12 +891,22 @@ def route(app, handler, method: str, path: str, params: dict, data: dict | None,
         since_rev = int(params.get("since_rev", 0))
         limit = max(1, min(int(params.get("limit", 200)), 500))
         lane_sql = lanes.lane_expr_sql(db, alias="items")
-        rows = db.execute(
-            f"SELECT items.*, {lane_sql} AS lane FROM items WHERE rev > ? ORDER BY rev ASC LIMIT ?",
-            (since_rev, limit + 1),
-        ).fetchall()
-        more = len(rows) > limit
-        page = rows[:limit]
+        if since_rev <= 0:
+            # Initial device hydration: return the newest `limit` items (ordered ascending by rev)
+            # so freshly paired phones immediately see today's latest runs instead of months-old history.
+            rows = list(reversed(db.execute(
+                f"SELECT items.*, {lane_sql} AS lane FROM items ORDER BY rev DESC LIMIT ?",
+                (limit,),
+            ).fetchall()))
+            more = False
+            page = rows
+        else:
+            rows = db.execute(
+                f"SELECT items.*, {lane_sql} AS lane FROM items WHERE rev > ? ORDER BY rev ASC LIMIT ?",
+                (since_rev, limit + 1),
+            ).fetchall()
+            more = len(rows) > limit
+            page = rows[:limit]
         from ..server import row_to_list
         items_out = []
         next_rev = since_rev
