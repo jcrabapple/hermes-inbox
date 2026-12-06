@@ -69,6 +69,8 @@ CREATE TABLE IF NOT EXISTS tombstones (
 );
 """
 
+from .notify import schema as notify_schema
+
 # Columns added after 1.0. Each is (name, DDL type); connect() adds any that are missing.
 MIGRATIONS = (
     ("model", "TEXT"),          # primary model of the run (cron sessions)
@@ -76,7 +78,7 @@ MIGRATIONS = (
     ("tokens_in", "INTEGER"),   # input + cache read + cache write
     ("tokens_out", "INTEGER"),  # output (reasoning included)
     ("snoozed_until", "REAL"),  # epoch; the item is out of the views until then
-)
+) + notify_schema.ITEMS_MIGRATIONS
 POST_MIGRATION = """
 CREATE INDEX IF NOT EXISTS idx_items_cost ON items(source, ts) WHERE cost_usd IS NOT NULL;
 """
@@ -115,6 +117,7 @@ def connect(path: Path | str | None = None) -> sqlite3.Connection:
         if name not in have:
             conn.execute(f"ALTER TABLE items ADD COLUMN {name} {ddl}")
     conn.executescript(POST_MIGRATION)
+    notify_schema.migrate_notify(conn)
     conn.commit()
     return conn
 
@@ -156,10 +159,11 @@ def _normalize(item: dict) -> dict:
 def insert_item(conn: sqlite3.Connection, item: dict, *, read: bool = False) -> int | None:
     """Insert if new. Returns the new id, or None when it already existed."""
     it = _normalize(item)
+    touch_at = float(item.get("touch_at") if item.get("touch_at") is not None else time.time())
     cur = conn.execute(
-        f"INSERT OR IGNORE INTO items ({', '.join(ITEM_FIELDS)}, first_seen, read) "
-        f"VALUES ({', '.join('?' for _ in ITEM_FIELDS)}, ?, ?)",
-        (*(it[k] for k in ITEM_FIELDS), it["ts"], int(read or it["noise"])),
+        f"INSERT OR IGNORE INTO items ({', '.join(ITEM_FIELDS)}, first_seen, read, touch_at) "
+        f"VALUES ({', '.join('?' for _ in ITEM_FIELDS)}, ?, ?, ?)",
+        (*(it[k] for k in ITEM_FIELDS), it["ts"], int(read or it["noise"]), touch_at),
     )
     return cur.lastrowid if cur.rowcount else None
 
@@ -180,6 +184,10 @@ def upsert_item(conn: sqlite3.Connection, item: dict, *, read: bool = False,
     sets = ", ".join(f"{k}=?" for k in ITEM_FIELDS if k not in ("source", "source_ref"))
     vals = [it[k] for k in ITEM_FIELDS if k not in ("source", "source_ref")]
     if reopen:
-        sets += ", read=0, archived=0"
+        touch_at = float(item.get("touch_at") if item.get("touch_at") is not None else time.time())
+        sets += ", read=0, archived=0, touch_at=?"
+        vals.append(touch_at)
+    if it["status"] == "resolved":
+        sets += ", snoozed_until=NULL"
     conn.execute(f"UPDATE items SET {sets} WHERE id=?", (*vals, row["id"]))
     return row["id"]

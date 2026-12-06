@@ -70,6 +70,30 @@ def main(argv=None):
     sub.add_parser("doctor", help="check sources, database and config")
     t = sub.add_parser("token")
     t.add_argument("--show", action="store_true", help="print the token itself")
+
+    pq = sub.add_parser("pair-qr", help="mint a 5-minute single-use pairing code for the Android app")
+    pq.add_argument("--url", help="server base URL to embed in the pairing URI (e.g. https://inbox.example.com)")
+    pq.add_argument("--ttl", type=int, default=300, help="pairing code lifetime in seconds (default 300)")
+
+    dv = sub.add_parser("devices", help="list or revoke paired mobile devices")
+    dv_sub = dv.add_subparsers(dest="dev_cmd", required=True)
+    dv_sub.add_parser("list", help="list paired devices")
+    dv_rev = dv_sub.add_parser("revoke", help="revoke a device token immediately")
+    dv_rev.add_argument("device_id")
+
+    rl = sub.add_parser("rules", help="inspect or update notification rules")
+    rl_sub = rl.add_subparsers(dest="rule_cmd", required=True)
+    rl_sub.add_parser("show", help="print current rules and schedules as JSON")
+    rl_job = rl_sub.add_parser("set-job", help="set per-job notification rule")
+    rl_job.add_argument("job_id")
+    rl_job.add_argument("--profile", default="default")
+    rl_job.add_argument("--class", dest="class_override", choices=["explicit", "silent"])
+    rl_job.add_argument("--mode", choices=["quiet", "failures", "all", "immediate", "digest", "inbox_only"])
+    rl_job.add_argument("--mute-hours", type=float)
+    rl_job.add_argument("--reset", action="store_true")
+    rl_mute = rl_sub.add_parser("mute-all", help="temporarily mute all push notifications")
+    rl_mute.add_argument("--hours", type=float, default=1.0, help="hours to mute (0 to unmute)")
+    rl_sub.add_parser("flush-digest", help="flush held digest items now")
     args = ap.parse_args(argv)
     if args.hermes_home:
         os.environ["HERMES_HOME"] = os.path.expanduser(args.hermes_home)
@@ -138,6 +162,68 @@ def main(argv=None):
         tok = server.load_token()
         print(tok if args.show else (os.environ.get("HERMES_INBOX_TOKEN") and "set via HERMES_INBOX_TOKEN"
                                      or str(server.config_dir() / "token")))
+    elif args.cmd == "pair-qr":
+        import urllib.parse
+        from .notify import devices as notify_devices
+        conn = store.connect()
+        try:
+            res = notify_devices.create_pair_code(conn, ttl_s=args.ttl)
+            conn.commit()
+        finally:
+            conn.close()
+        qs = urllib.parse.urlencode({"code": res["pair_code"], **({"url": args.url} if args.url else {})})
+        uri = f"hermesinbox://pair?{qs}"
+        print(json.dumps({**res, "uri": uri}))
+    elif args.cmd == "devices":
+        from .notify import devices as notify_devices
+        conn = store.connect()
+        try:
+            if args.dev_cmd == "list":
+                print(json.dumps({"devices": notify_devices.list_devices(conn)}, indent=2))
+            elif args.dev_cmd == "revoke":
+                rev = notify_devices.revoke_device(conn, args.device_id)
+                conn.commit()
+                if rev is None:
+                    raise SystemExit(f"device not found: {args.device_id}")
+                print(json.dumps({"ok": True, "device_id": args.device_id, "revoked_at": rev}))
+        finally:
+            conn.close()
+    elif args.cmd == "rules":
+        from .notify import api as notify_api, engine as notify_engine
+        conn = store.connect()
+        try:
+            if args.rule_cmd == "show":
+                print(json.dumps(notify_api._rules_payload(conn), indent=2))
+            elif args.rule_cmd == "set-job":
+                if args.reset:
+                    conn.execute("DELETE FROM job_rules WHERE profile=? AND job_id=?", (args.profile, args.job_id))
+                else:
+                    mute_until = (time.time() + args.mute_hours * 3600.0) if args.mute_hours else None
+                    conn.execute(
+                        """INSERT INTO job_rules(profile, job_id, class_override, mode, mute_until, updated_at)
+                           VALUES (?, ?, ?, ?, ?, ?)
+                           ON CONFLICT(profile, job_id) DO UPDATE SET
+                               class_override=COALESCE(excluded.class_override, job_rules.class_override),
+                               mode=COALESCE(excluded.mode, job_rules.mode),
+                               mute_until=COALESCE(excluded.mute_until, job_rules.mute_until),
+                               updated_at=excluded.updated_at""",
+                        (args.profile, args.job_id, args.class_override, args.mode, mute_until, time.time()),
+                    )
+                ver = notify_api._bump_rules_version(conn)
+                conn.commit()
+                print(json.dumps({"ok": True, "version": ver}))
+            elif args.rule_cmd == "mute-all":
+                until = (time.time() + args.hours * 3600.0) if args.hours and args.hours > 0 else None
+                notify_engine._set_meta(conn, "notify.mute_all_until", until)
+                ver = notify_api._bump_rules_version(conn)
+                conn.commit()
+                print(json.dumps({"ok": True, "mute_all_until": until, "version": ver}))
+            elif args.rule_cmd == "flush-digest":
+                n = notify_engine.flush_digest_now(conn, manual=True)
+                conn.commit()
+                print(json.dumps({"ok": True, "flushed": n}))
+        finally:
+            conn.close()
     elif args.cmd == "doctor":
         sys.exit(doctor())
 
@@ -230,6 +316,13 @@ def doctor() -> int:
                                      f"new: {last.get('new')}, priced: {last.get('priced')}")
     else:
         out("warn", "last index pass", "never ran — run: hermes-inbox index")
+
+    from .notify import webpush as notify_webpush
+    if notify_webpush.has_cryptography():
+        out("ok", "push crypto", "RFC 8291 aes128gcm enabled (cryptography installed)")
+    else:
+        out("info", "push crypto", "stdlib tickle_hmac fallback (install 'hermes-inbox[push]' for RFC 8291 E2EE payloads)")
+
     out("info", "summary", f"{total_jobs} cron jobs across {len(profiles)} homes; "
                            f"{fails} failure{'' if fails == 1 else 's'}")
     return 1 if fails else 0

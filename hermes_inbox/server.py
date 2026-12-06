@@ -21,6 +21,12 @@ from pathlib import Path
 
 from . import export, retention, sources, store
 from . import indexer as indexer_mod
+from .notify import api as notify_api
+from .notify import devices as notify_devices
+from .notify import engine as notify_engine
+from .notify import lanes as notify_lanes
+from .notify import sse as notify_sse
+from .notify import webpush as notify_webpush
 
 log = logging.getLogger("hermes_inbox.server")
 
@@ -99,10 +105,26 @@ def fts_query(q: str) -> str:
     return " AND ".join(parts)
 
 
-def build_filter(params: dict) -> tuple[str, list]:
+def build_filter(params: dict, conn=None) -> tuple[str, list]:
     view = params.get("view", "inbox")
-    where = [VIEW_SQL.get(view, VIEW_SQL["inbox"])]
     args: list = []
+    if view in ("results", "activity"):
+        lane_sql = notify_lanes.lane_expr_sql(conn, alias="items")
+        archived_param = params.get("archived")
+        snoozed_param = params.get("snoozed")
+        clauses = [f"{lane_sql} = ?"]
+        args.append(view)
+        if archived_param == "1":
+            clauses.append("archived=1")
+        elif archived_param != "all":
+            clauses.append("archived=0")
+        if snoozed_param == "1":
+            clauses.append(VIEW_SQL["snoozed"])
+        elif snoozed_param != "all":
+            clauses.append(ACTIVE_SQL)
+        where = [" AND ".join(clauses)]
+    else:
+        where = [VIEW_SQL.get(view, VIEW_SQL["inbox"])]
     if params.get("source"):
         where.append("source=?")
         args.append(params["source"])
@@ -121,6 +143,9 @@ def build_filter(params: dict) -> tuple[str, list]:
     if params.get("status"):
         where.append("status=?")
         args.append(params["status"])
+    if params.get("batch") and str(params["batch"]).isdigit():
+        where.append("id IN (SELECT item_id FROM notification_events WHERE batch_id=? AND item_id IS NOT NULL)")
+        args.append(int(params["batch"]))
     q = fts_query(params.get("q", ""))
     if q:
         where.append("id IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?)")
@@ -138,6 +163,9 @@ def row_to_list(row) -> dict:
 
 # ── request handler ──────────────────────────────────────────────────────
 
+WATCH_INTERVAL = float(os.environ.get("HERMES_INBOX_WATCH_INTERVAL", "5"))
+
+
 class App:
     def __init__(self, db_path: Path | None, root: Path | None):
         self.db_path = db_path
@@ -146,8 +174,13 @@ class App:
         self.cookie = cookie_value(self.token)
         self._local = threading.local()
         self.index_lock = threading.Lock()
+        self.sse_broker = notify_sse.EventBroker()
         self.fingerprint = indexer_mod.fingerprint(self.root)
+        self._last_touch = 0.0
         store.connect(db_path).close()
+
+    def open_db(self):
+        return store.connect(self.db_path)
 
     def db(self):
         conn = getattr(self._local, "conn", None)
@@ -155,6 +188,21 @@ class App:
             conn = store.connect(self.db_path)
             self._local.conn = conn
         return conn
+
+    def _run_notify_pass(self, conn, *, reopened_ids=None, resolved_ids=None) -> dict:
+        stats = notify_engine.evaluate_pending(
+            conn, reopened_ids=reopened_ids, resolved_ids=resolved_ids
+        )
+        snooze_n = notify_engine.check_snooze_returns(conn)
+        quiet_n = notify_engine.flush_quiet_held(conn)
+        digest_n = notify_engine.flush_due_digests(conn)
+        conn.commit()
+        push_stats = notify_webpush.dispatch_pending(conn)
+        conn.commit()
+        if stats["evaluated"] or snooze_n or quiet_n or digest_n or push_stats["sent"]:
+            max_rev = conn.execute("SELECT COALESCE(MAX(rev), 0) FROM items").fetchone()[0]
+            self.sse_broker.notify(sync_rev=int(max_rev))
+        return stats
 
     def reindex(self, refresh_files: bool = False) -> dict:
         with self.index_lock:
@@ -164,9 +212,40 @@ class App:
                 counts = idx.run()
                 if refresh_files:
                     idx.refresh_artifact_facts()
+                reopened = {e["item_id"] for e in idx.events if e["tag"] == "reopened"}
+                resolved = [e["item_id"] for e in idx.events if e["tag"] == "resolved"]
+                self._run_notify_pass(conn, reopened_ids=reopened, resolved_ids=resolved)
+                mt = conn.execute("SELECT COALESCE(MAX(touch_at), 0) FROM items").fetchone()[0]
+                self._last_touch = float(mt or 0.0)
                 return counts
             finally:
                 conn.close()
+
+    def watch_tick(self) -> bool:
+        """5s watch tick: catches CLI `post` writes via MAX(touch_at) and flushes due holds/pushes."""
+        with self.index_lock:
+            conn = store.connect(self.db_path)
+            try:
+                mt = float(conn.execute("SELECT COALESCE(MAX(touch_at), 0) FROM items").fetchone()[0] or 0.0)
+                changed = mt > self._last_touch
+                self._last_touch = max(self._last_touch, mt)
+                self._run_notify_pass(conn)
+                return changed
+            finally:
+                conn.close()
+
+    def watch_loop(self, stop: threading.Event):
+        while not stop.is_set():
+            try:
+                fp = indexer_mod.fingerprint(self.root)
+                if fp != self.fingerprint:
+                    self.fingerprint = fp
+                    self.reindex()
+                else:
+                    self.watch_tick()
+            except Exception:
+                log.exception("watch tick failed")
+            stop.wait(WATCH_INTERVAL)
 
     def pulse(self) -> dict:
         """Called by the web UI every few seconds: index only when something changed."""
@@ -242,13 +321,25 @@ def make_handler(app: App):
         def _secure(self) -> bool:
             return self.headers.get("X-Forwarded-Proto") == "https" or bool(self.headers.get("Cf-Visitor"))
 
-        def _authed(self) -> bool:
+        def _auth_info(self) -> dict | None:
             auth = self.headers.get("Authorization", "")
-            if auth.startswith("Bearer ") and hmac.compare_digest(auth[7:].strip(), app.token):
-                return True
+            if auth.startswith("Bearer "):
+                tok = auth[7:].strip()
+                if hmac.compare_digest(tok, app.token):
+                    return {"kind": "master", "device_id": None}
+                if tok.startswith("hi_"):
+                    did = notify_devices.verify_device_token(app.db(), tok)
+                    if did:
+                        return {"kind": "device", "device_id": did}
+                    return None
             c = SimpleCookie(self.headers.get("Cookie", ""))
             val = c.get(COOKIE)
-            return bool(val and hmac.compare_digest(val.value, app.cookie))
+            if val and hmac.compare_digest(val.value, app.cookie):
+                return {"kind": "cookie", "device_id": None}
+            return None
+
+        def _authed(self) -> bool:
+            return self._auth_info() is not None
 
         def _parts(self):
             u = urllib.parse.urlsplit(self.path)
@@ -267,10 +358,13 @@ def make_handler(app: App):
                 return self._static(path[len("/static/"):])
             if path == "/healthz":
                 return self._json({"ok": True})
-            if not self._authed():
+            auth_info = self._auth_info()
+            if not auth_info:
                 if path.startswith("/api/"):
                     return self._json({"error": "unauthorized"}, 401)
                 return self._redirect("/login")
+            if notify_api.route(app, self, "GET", path, params, None, auth_info):
+                return
             if path in ("/", "/index.html") or path.startswith("/item/") or path.startswith("/v/"):
                 return self._static("index.html", csp=True)
             if path == "/api/summary":
@@ -293,6 +387,8 @@ def make_handler(app: App):
             if path == "/api/usage":
                 return self._json(self.usage_report(params))
             if path == "/api/export":
+                if auth_info.get("kind") == "device":
+                    return self._json({"error": "forbidden"}, 403)
                 return self.export(params)
             return self._json({"error": "not found"}, 404)
 
@@ -302,7 +398,9 @@ def make_handler(app: App):
                 return self.login()
             if path == "/logout":
                 return self._redirect("/login", {"Set-Cookie": f"{COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"})
-            if not self._authed():
+            auth_info = self._auth_info()
+            # /api/devices/pair may authenticate via a single-use pair_code instead of an existing token.
+            if not auth_info and path != "/api/devices/pair":
                 return self._json({"error": "unauthorized"}, 401)
             # Cookie-authed writes must be JSON: a cross-site form can't send that without a preflight.
             if not self.headers.get("Content-Type", "").startswith("application/json"):
@@ -311,6 +409,10 @@ def make_handler(app: App):
                 data = json.loads(self._body() or b"{}")
             except ValueError:
                 return self._json({"error": "bad json"}, 400)
+            if notify_api.route(app, self, "POST", path, params, data, auth_info):
+                return
+            if not auth_info:
+                return self._json({"error": "unauthorized"}, 401)
             m = re.fullmatch(r"/api/items/(\d+)", path)
             if m:
                 return self.update_item(int(m.group(1)), data)
@@ -319,8 +421,12 @@ def make_handler(app: App):
             if path == "/api/notes":
                 return self.add_note(data)
             if path == "/api/reindex":
+                if auth_info.get("kind") == "device":
+                    return self._json({"error": "forbidden"}, 403)
                 return self._json({"new": app.reindex(refresh_files=True)})
             if path == "/api/prune":
+                if auth_info.get("kind") == "device":
+                    return self._json({"error": "forbidden"}, 403)
                 return self._json(app.prune(dry_run=bool(data.get("dry_run"))))
             return self._json({"error": "not found"}, 404)
 
@@ -352,8 +458,11 @@ def make_handler(app: App):
         def summary(self):
             db = app.db()
             one = lambda sql, *a: db.execute(sql, a).fetchone()[0]
+            lane_sql = notify_lanes.lane_expr_sql(db, alias="items")
             views = {
                 "inbox": one(f"SELECT COUNT(*) FROM items WHERE archived=0 AND noise=0 AND read=0 AND {ACTIVE_SQL}"),
+                "results": one(f"SELECT COUNT(*) FROM items WHERE archived=0 AND read=0 AND {ACTIVE_SQL} AND {lane_sql}='results'"),
+                "activity": one(f"SELECT COUNT(*) FROM items WHERE archived=0 AND {ACTIVE_SQL} AND {lane_sql}='activity'"),
                 "attention": one(f"SELECT COUNT(*) FROM items WHERE archived=0 AND attention=1 AND read=0 AND {ACTIVE_SQL}"),
                 "attention_total": one(f"SELECT COUNT(*) FROM items WHERE {VIEW_SQL['attention']}"),
                 "starred": one(f"SELECT COUNT(*) FROM items WHERE starred=1 AND {ACTIVE_SQL}"),
@@ -375,20 +484,21 @@ def make_handler(app: App):
                                  "ORDER BY ts DESC LIMIT 1", (g["source"], g["group_key"], g["profile"])).fetchone()
                 g["group_label"], g["last_status"] = lab["group_label"], lab["status"]
             return {"views": views, "sources": sources_, "groups": groups,
+                    "notify": notify_api.notify_summary(db),
                     "last_index": store.get_meta(db, "last_index"), "now": time.time(),
                     # Earliest moment a snoozed item comes back, so the client can refresh on time.
                     "next_snooze": one("SELECT MIN(snoozed_until) FROM items "
                                        f"WHERE {VIEW_SQL['snoozed']} AND archived=0")}
 
         def list_items(self, params):
-            base, base_args = build_filter(params)
+            db = app.db()
+            base, base_args = build_filter(params, conn=db)
             limit = max(1, min(int(params.get("limit", 60)), 200))
             where, args = base, list(base_args)
             if params.get("before"):
                 ts, _, iid = params["before"].partition(":")
                 where += " AND (ts < ? OR (ts = ? AND id < ?))"
                 args += [float(ts), float(ts), int(iid or 0)]
-            db = app.db()
             rows = db.execute(
                 f"SELECT * FROM items WHERE {where} ORDER BY ts DESC, id DESC LIMIT ?", (*args, limit + 1)).fetchall()
             items = [row_to_list(r) for r in rows[:limit]]
@@ -449,6 +559,8 @@ def make_handler(app: App):
             db = app.db()
             db.execute(f"UPDATE items SET {', '.join(sets)} WHERE id=?", (*args, iid))
             db.commit()
+            max_rev = db.execute("SELECT COALESCE(MAX(rev), 0) FROM items").fetchone()[0]
+            app.sse_broker.notify(sync_rev=int(max_rev))
             return self._json({"ok": True})
 
         def bulk(self, data):
@@ -463,9 +575,11 @@ def make_handler(app: App):
                 q = f"UPDATE items SET {col[0]}=? WHERE id IN ({','.join('?' * len(ids))})"
                 cur = db.execute(q, (col[1], *ids)) if ids else None
             else:
-                where, args = build_filter({k: str(v) for k, v in (data.get("filter") or {}).items()})
+                where, args = build_filter({k: str(v) for k, v in (data.get("filter") or {}).items()}, conn=db)
                 cur = db.execute(f"UPDATE items SET {col[0]}=? WHERE {where}", (col[1], *args))
             db.commit()
+            max_rev = db.execute("SELECT COALESCE(MAX(rev), 0) FROM items").fetchone()[0]
+            app.sse_broker.notify(sync_rev=int(max_rev))
             return self._json({"ok": True, "changed": cur.rowcount if cur else 0})
 
         def add_note(self, data):
@@ -485,6 +599,7 @@ def make_handler(app: App):
                 "extra": {"level": level, "tags": data.get("tags") or [], "link": data.get("link")},
             })
             app.db().commit()
+            app.watch_tick()
             return self._json({"ok": True, "id": iid}, 201)
 
         def usage_report(self, params):
@@ -641,16 +756,23 @@ def make_handler(app: App):
     return Handler
 
 
+class _InboxHTTPServer(ThreadingHTTPServer):
+    request_queue_size = 64
+    daemon_threads = True
+
+
 def serve(host: str, port: int, db_path: Path | None = None, root: Path | None = None):
     app = App(db_path, root)
     stop = threading.Event()
     t = threading.Thread(target=app.index_loop, args=(stop,), daemon=True, name="indexer")
     t.start()
-    httpd = ThreadingHTTPServer((host, port), make_handler(app))
-    httpd.daemon_threads = True
+    w = threading.Thread(target=app.watch_loop, args=(stop,), daemon=True, name="notify-watch")
+    w.start()
+    httpd = _InboxHTTPServer((host, port), make_handler(app))
     log.info("Hermes Inbox on http://%s:%d (hermes home %s)", host, port, app.root)
     try:
         httpd.serve_forever()
     finally:
         stop.set()
+        app.sse_broker.shutdown()
         httpd.server_close()

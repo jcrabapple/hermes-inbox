@@ -21,15 +21,19 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
           allow-prereleases: true
-      - name: Unit tests
-        run: python -m unittest discover -s tests -v
+      - name: Unit tests (zero-dependency mode without cryptography)
+        run: python -c "import sys; sys.modules['cryptography']=None; import unittest; r=unittest.main(module=None, argv=['unittest','discover','-s','tests','-v'], exit=False); sys.exit(not r.result.wasSuccessful())"
+      - name: Unit tests (with [push] extra)
+        run: |
+          python -m pip install --quiet "cryptography>=42"
+          python -m unittest discover -s tests -v
       - name: Package builds and the CLI runs from the wheel
         run: |
           python -m pip install --quiet build
           python -m build --wheel
           python -m pip install --quiet dist/*.whl
           cd /tmp && hermes-inbox --version
-          python -c "import hermes_inbox.server as s; assert (s.STATIC / 'index.html').is_file(); assert (s.STATIC / 'vendor' / 'marked.min.js').is_file()"
+          python -c "import hermes_inbox.server as s, hermes_inbox.notify.api; assert (s.STATIC / 'index.html').is_file(); assert (s.STATIC / 'vendor' / 'marked.min.js').is_file()"
 
   frontend:
     runs-on: ubuntu-latest

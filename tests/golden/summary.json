@@ -1,0 +1,105 @@
+{
+  "groups": [
+    {
+      "attention": 1,
+      "group_key": "notes",
+      "group_label": "Notes",
+      "last_status": "error",
+      "last_ts": 1796566950.4881215,
+      "profile": "default",
+      "source": "note",
+      "total": 1,
+      "unread": 1
+    },
+    {
+      "attention": 0,
+      "group_key": "job-email-report",
+      "group_label": "Weekly Energy Snapshot",
+      "last_status": "ok",
+      "last_ts": 1796562000.0,
+      "profile": "default",
+      "source": "cron",
+      "total": 1,
+      "unread": 1
+    },
+    {
+      "attention": 0,
+      "group_key": "job-local-clean",
+      "group_label": "Weekly Session Cleanup",
+      "last_status": "ok",
+      "last_ts": 1796562000.0,
+      "profile": "default",
+      "source": "cron",
+      "total": 1,
+      "unread": 1
+    },
+    {
+      "attention": 0,
+      "group_key": "job-matrix-news",
+      "group_label": "Tech News Digest",
+      "last_status": "ok",
+      "last_ts": 1796562000.0,
+      "profile": "default",
+      "source": "cron",
+      "total": 1,
+      "unread": 1
+    }
+  ],
+  "last_index": {
+    "at": 1796566950.471649,
+    "new": {
+      "artifact": 0,
+      "cron": 3,
+      "delegation": 0,
+      "kanban": 0,
+      "process": 0,
+      "scheduler": 0
+    },
+    "priced": 0,
+    "sources": {
+      "default": {
+        "jobs.json": "read",
+        "kanban": "absent",
+        "processes.json": "absent",
+        "state.db": "absent"
+      }
+    },
+    "took": 0.0
+  },
+  "next_snooze": null,
+  "notify": {
+    "digest_next_at": 1796599800.0,
+    "dnd_active": false,
+    "dnd_hard": false,
+    "enabled": true,
+    "held": 0,
+    "held_digest": 0,
+    "held_quiet": 0,
+    "mute_all_until": null,
+    "muted_all": false,
+    "push_crypto": "aes128gcm",
+    "quiet_active": false,
+    "quiet_release_at": null
+  },
+  "now": 1796566950.4929247,
+  "sources": {
+    "cron": {
+      "total": 3,
+      "unread": 3
+    },
+    "note": {
+      "total": 1,
+      "unread": 1
+    }
+  },
+  "views": {
+    "activity": 1,
+    "archive": 0,
+    "attention": 1,
+    "attention_total": 1,
+    "inbox": 4,
+    "results": 3,
+    "snoozed": 0,
+    "starred": 0
+  }
+}

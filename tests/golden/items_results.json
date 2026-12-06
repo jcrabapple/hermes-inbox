@@ -1,0 +1,76 @@
+{
+  "items": [
+    {
+      "archived": 0,
+      "attention": 1,
+      "cost_usd": null,
+      "extra": {
+        "level": "error",
+        "tags": []
+      },
+      "group_key": "notes",
+      "group_label": "Notes",
+      "id": 4,
+      "model": null,
+      "noise": 0,
+      "profile": "default",
+      "read": 0,
+      "snoozed_until": null,
+      "source": "note",
+      "starred": 0,
+      "status": "error",
+      "summary": "Checksum mismatch on snapshot",
+      "title": "Backup verification failed",
+      "ts": 1796566950.4881215
+    },
+    {
+      "archived": 0,
+      "attention": 0,
+      "cost_usd": null,
+      "extra": {
+        "job_id": "job-matrix-news",
+        "kind": "agent"
+      },
+      "group_key": "job-matrix-news",
+      "group_label": "Tech News Digest",
+      "id": 3,
+      "model": null,
+      "noise": 0,
+      "profile": "default",
+      "read": 0,
+      "snoozed_until": null,
+      "source": "cron",
+      "starred": 0,
+      "status": "ok",
+      "summary": "Kernel 6.18 released Compose 2024.12 stable",
+      "title": "Morning Tech",
+      "ts": 1796562000.0
+    },
+    {
+      "archived": 0,
+      "attention": 0,
+      "cost_usd": null,
+      "extra": {
+        "job_id": "job-email-report",
+        "kind": "agent"
+      },
+      "group_key": "job-email-report",
+      "group_label": "Weekly Energy Snapshot",
+      "id": 1,
+      "model": null,
+      "noise": 0,
+      "profile": "default",
+      "read": 0,
+      "snoozed_until": null,
+      "source": "cron",
+      "starred": 0,
+      "status": "ok",
+      "summary": "",
+      "title": "Usage down 8% week over week.",
+      "ts": 1796562000.0
+    }
+  ],
+  "next": null,
+  "total": 3,
+  "unread": 3
+}

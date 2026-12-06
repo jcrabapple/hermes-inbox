@@ -335,6 +335,14 @@ Hermes Inbox is deliberately small. Each release may add **no new runtime depend
 no new top-level source module, and no new top-level navigation destination**. A feature
 that can't fit inside that budget is a signal to say no, not to relax the rule.
 
+**v2.7.0 amendment:** Hermes Inbox adds one internal subpackage, `hermes_inbox/notify/`,
+for notification rules, the job catalog, schedule windows, paired mobile devices, SSE,
+delta sync, and optional UnifiedPush dispatch. Core `dependencies` remain `[]`; RFC 8291
+payload encryption is an optional `[push]` extra (`cryptography>=42`) with a stdlib HMAC
+wake-tickle fallback. No new web navigation destination is added; notification rules are
+edited from the Android app, CLI (`hermes-inbox pair-qr|devices|rules`), and JSON API.
+`~/.hermes` remains strictly read-only.
+
 Hermes Inbox reads Hermes Agent's on-disk formats, which are not a stable public API. If
 an update to Hermes changes them, please open an issue with a sample.
 

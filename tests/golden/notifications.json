@@ -1,0 +1,66 @@
+{
+  "events": [
+    {
+      "batch_id": null,
+      "channel": "alerts_failures",
+      "class": "system",
+      "created_at": 1796566950.4895308,
+      "decision": "push",
+      "delivery": {
+        "acked_at": null,
+        "attempts": 0,
+        "sent_at": null,
+        "state": "pending",
+        "transport": "poll"
+      },
+      "id": 1,
+      "item_id": 4,
+      "job_id": null,
+      "kind": "note_error",
+      "mode": "immediate",
+      "profile": "default",
+      "reason": "mode=immediate",
+      "release_at": null,
+      "severity": "critical",
+      "source": "note",
+      "text": "Checksum mismatch on snapshot",
+      "title": "Backup verification failed",
+      "trace": [
+        {
+          "gate": "baseline_stale",
+          "result": "pass"
+        },
+        {
+          "gate": "mode",
+          "result": "want=push"
+        },
+        {
+          "gate": "snooze",
+          "result": "pass"
+        },
+        {
+          "gate": "mute",
+          "result": "pass"
+        },
+        {
+          "gate": "streak",
+          "result": "pass"
+        },
+        {
+          "gate": "digest",
+          "result": "pass"
+        },
+        {
+          "gate": "quiet_hours",
+          "result": "pass"
+        },
+        {
+          "gate": "rate_limit",
+          "result": "pass"
+        }
+      ]
+    }
+  ],
+  "next_cursor": 1,
+  "now": 1796566950.5008657
+}

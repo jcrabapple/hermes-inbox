@@ -496,6 +496,29 @@ def scheduler_incidents(profile: str, jobs: dict, now: float | None = None) -> l
                 "ts": started,
                 "extra": {**extra, "kind": "failing", "last_error": err[:4000] or None},
             })
+
+        deliv_err = str(job.get("last_delivery_error") or "").strip()
+        if last_status == "delivery_failed" or deliv_err:
+            started = last_run or now
+            out.append({
+                "source": "scheduler",
+                "source_ref": f"{profile}:{job_id}:delivery_failed",
+                "title": "Delivery failed",
+                "summary": (deliv_err.splitlines() or ["Result could not be delivered"])[0][:240],
+                "body": (f"**The last run's external delivery failed.**\n\n"
+                         + (f"Last run: {_when(last_run)}.\n\n" if last_run else "")
+                         + f"Schedule: `{schedule or 'unknown'}`.\n\n"
+                         + (f"Delivery error:\n\n```\n{deliv_err[:4000]}\n```" if deliv_err
+                            else "No delivery error message was recorded.")),
+                "status": "delivery_failed",
+                "attention": True,
+                "noise": False,
+                "group_key": job_id,
+                "group_label": name,
+                "profile": profile,
+                "ts": started,
+                "extra": {**extra, "kind": "delivery_failed", "last_delivery_error": deliv_err[:4000] or None},
+            })
     return out
 
 

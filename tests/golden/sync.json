@@ -1,0 +1,113 @@
+{
+  "gone": [],
+  "items": [
+    {
+      "archived": 0,
+      "attention": 0,
+      "cost_usd": null,
+      "extra": {
+        "job_id": "job-email-report",
+        "kind": "agent"
+      },
+      "group_key": "job-email-report",
+      "group_label": "Weekly Energy Snapshot",
+      "id": 1,
+      "lane": "results",
+      "model": null,
+      "noise": 0,
+      "profile": "default",
+      "read": 0,
+      "rev": 1,
+      "snoozed_until": null,
+      "source": "cron",
+      "starred": 0,
+      "status": "ok",
+      "summary": "",
+      "title": "Usage down 8% week over week.",
+      "touch_at": 1796566950.470118,
+      "ts": 1796562000.0
+    },
+    {
+      "archived": 0,
+      "attention": 0,
+      "cost_usd": null,
+      "extra": {
+        "job_id": "job-local-clean",
+        "kind": "agent"
+      },
+      "group_key": "job-local-clean",
+      "group_label": "Weekly Session Cleanup",
+      "id": 2,
+      "lane": "activity",
+      "model": null,
+      "noise": 0,
+      "profile": "default",
+      "read": 0,
+      "rev": 2,
+      "snoozed_until": null,
+      "source": "cron",
+      "starred": 0,
+      "status": "ok",
+      "summary": "",
+      "title": "Cleaned 12 old sessions.",
+      "touch_at": 1796566950.4706872,
+      "ts": 1796562000.0
+    },
+    {
+      "archived": 0,
+      "attention": 0,
+      "cost_usd": null,
+      "extra": {
+        "job_id": "job-matrix-news",
+        "kind": "agent"
+      },
+      "group_key": "job-matrix-news",
+      "group_label": "Tech News Digest",
+      "id": 3,
+      "lane": "results",
+      "model": null,
+      "noise": 0,
+      "profile": "default",
+      "read": 0,
+      "rev": 3,
+      "snoozed_until": null,
+      "source": "cron",
+      "starred": 0,
+      "status": "ok",
+      "summary": "Kernel 6.18 released Compose 2024.12 stable",
+      "title": "Morning Tech",
+      "touch_at": 1796566950.4712806,
+      "ts": 1796562000.0
+    },
+    {
+      "archived": 0,
+      "attention": 1,
+      "cost_usd": null,
+      "extra": {
+        "level": "error",
+        "tags": []
+      },
+      "group_key": "notes",
+      "group_label": "Notes",
+      "id": 4,
+      "lane": "results",
+      "model": null,
+      "noise": 0,
+      "profile": "default",
+      "read": 0,
+      "rev": 4,
+      "snoozed_until": null,
+      "source": "note",
+      "starred": 0,
+      "status": "error",
+      "summary": "Checksum mismatch on snapshot",
+      "title": "Backup verification failed",
+      "touch_at": 1796566950.488244,
+      "ts": 1796566950.4881215
+    }
+  ],
+  "more": false,
+  "next_rev": 4,
+  "now": 1796566950.4991024,
+  "rules_version": 5
+}

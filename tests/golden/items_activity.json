@@ -1,0 +1,30 @@
+{
+  "items": [
+    {
+      "archived": 0,
+      "attention": 0,
+      "cost_usd": null,
+      "extra": {
+        "job_id": "job-local-clean",
+        "kind": "agent"
+      },
+      "group_key": "job-local-clean",
+      "group_label": "Weekly Session Cleanup",
+      "id": 2,
+      "model": null,
+      "noise": 0,
+      "profile": "default",
+      "read": 0,
+      "snoozed_until": null,
+      "source": "cron",
+      "starred": 0,
+      "status": "ok",
+      "summary": "",
+      "title": "Cleaned 12 old sessions.",
+      "ts": 1796562000.0
+    }
+  ],
+  "next": null,
+  "total": 1,
+  "unread": 1
+}

@@ -2,6 +2,16 @@
 
 All notable changes to Hermes Inbox. Versions follow [Semantic Versioning](https://semver.org).
 
+## 2.7.0 (2026-12-06)
+
+### Added
+- **Notification rules, dual lanes, mobile device pairing, SSE, delta sync, and optional UnifiedPush (`hermes_inbox/notify/`).**
+  - Strictly preserves read-only access to `~/.hermes` and `dependencies = []` in `pyproject.toml`; adds optional `[push]` extra (`cryptography>=42`) for RFC 8291 (`aes128gcm`) encrypted UnifiedPush payloads with automatic 49-byte stdlib HMAC wake-tickle fallback (never plaintext).
+  - Layered job-class resolver (`R0` user override > `R1` `hermes-ops-pack` rollback/mode hint > `R2` external `deliver` tokens > `R3` email side-channel detector > `R4` silent local default) into `job_catalog`, plus query-time `results` and `activity` lanes alongside all existing web views.
+  - Deterministic 8-gate notification engine (baseline/stale + catch-up coalescing, mode + recovery-before-noise, item snooze + `snooze_return`, job/global mute, failure streak dedup + Failure #2 coalescing, Digest before Quiet Hours, IANA `ZoneInfo` midnight-wrapping Quiet Hours + DST-safe `fold=0` + `critical` breakthrough / hard DND, rate limit + 5-channel device fan-out).
+  - Single-use 5-minute pairing codes (`POST /api/devices/pair`, `hermes-inbox pair-qr`) minting scoped revocable device tokens (`hi_<id>_<secret>`), enriched N+1-free `/api/jobs`, `/api/rules*`, `/api/notifications*`, monotonic-rev `/api/sync`, and 25s-keepalive `/api/events` SSE.
+  - Scope Guard amended to permit one internal subpackage `hermes_inbox/notify/` and optional `[push]` extra with no new web nav destinations.
+
 ## 2.6.0 (2026-11-09)
 
 ### Added

@@ -54,13 +54,32 @@ def prune(conn: sqlite3.Connection, quiet_days: int | None = None, keep_days: in
     for r in conn.execute(f"SELECT source, COUNT(*) FROM items WHERE {where} GROUP BY source", args):
         result["by_source"][r[0]] = r[1]
     result["deleted"] = sum(result["by_source"].values())
-    if dry_run or not result["deleted"]:
+    if dry_run:
         return result
     with conn:
-        conn.execute(f"INSERT OR IGNORE INTO tombstones (source, source_ref, pruned_at) "
-                     f"SELECT source, source_ref, ? FROM items WHERE {where}", (now, *args))
-        conn.execute(f"DELETE FROM items WHERE {where}", args)
-        store.set_meta(conn, "last_prune", result)
+        if result["deleted"]:
+            conn.execute(
+                f"INSERT OR IGNORE INTO tombstones (source, source_ref, pruned_at, item_id) "
+                f"SELECT source, source_ref, ?, id FROM items WHERE {where}",
+                (now, *args),
+            )
+            conn.execute(f"DELETE FROM items WHERE {where}", args)
+            store.set_meta(conn, "last_prune", result)
+        # Clean up expired notify audit rows (>30d), expired pair codes, and stale job_rules (>30d removed).
+        cutoff_30d = now - 30 * DAY
+        conn.execute(
+            "DELETE FROM notification_deliveries WHERE event_id IN "
+            "(SELECT id FROM notification_events WHERE created_at < ?)",
+            (cutoff_30d,),
+        )
+        conn.execute("DELETE FROM notification_events WHERE created_at < ?", (cutoff_30d,))
+        conn.execute("DELETE FROM pair_codes WHERE expires_at < ?", (now - 3600,))
+        conn.execute(
+            "DELETE FROM job_rules WHERE EXISTS ("
+            "SELECT 1 FROM job_catalog jc WHERE jc.profile = job_rules.profile "
+            "AND jc.job_id = job_rules.job_id AND jc.removed_at IS NOT NULL AND jc.removed_at < ?)",
+            (cutoff_30d,),
+        )
     if result["deleted"] >= VACUUM_THRESHOLD:
         conn.execute("INSERT INTO items_fts(items_fts) VALUES ('optimize')")
         conn.commit()

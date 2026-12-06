@@ -1,0 +1,39 @@
+{
+  "channel": "cron_results",
+  "decision": "held_digest",
+  "event_id": null,
+  "kind": "ok",
+  "klass": "explicit",
+  "mode": "digest",
+  "reason": "digest",
+  "release_at": 1796599800.0,
+  "severity": "info",
+  "text": "",
+  "title": "Tech News Digest: Simulated ok",
+  "trace": [
+    {
+      "gate": "baseline_stale",
+      "result": "pass"
+    },
+    {
+      "gate": "mode",
+      "result": "want=digest"
+    },
+    {
+      "gate": "snooze",
+      "result": "pass"
+    },
+    {
+      "gate": "mute",
+      "result": "pass"
+    },
+    {
+      "gate": "streak",
+      "result": "pass"
+    },
+    {
+      "gate": "digest",
+      "result": "held_until=1796599800.0"
+    }
+  ]
+}

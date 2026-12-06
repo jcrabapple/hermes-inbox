@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 from . import sources, store, usage
+from .notify import catalog as notify_catalog
 
 log = logging.getLogger("hermes_inbox.indexer")
 
@@ -66,6 +67,7 @@ class Indexer:
     def __init__(self, conn: sqlite3.Connection, root: Path | None = None):
         self.conn = conn
         self.root = root or hermes_root()
+        self.events: list[dict] = []
 
     def _initial_read(self, ts: float) -> bool:
         cutoff = store.get_meta(self.conn, "backfill_cutoff")
@@ -81,10 +83,13 @@ class Indexer:
         # How each store read this pass: read / absent / unreadable (why). The UI shows
         # the unreadable ones so a broken store cannot look like a quiet day.
         self.health: dict[str, dict[str, str]] = {}
+        self.events = []
         priced = 0
         for profile, home in sources.hermes_homes(self.root):
             jobs, job_status = sources.read_jobs(home)
             self._mark(profile, "jobs.json", job_status)
+            if job_status == "read":
+                notify_catalog.sync_job_catalog(self.conn, profile, home, jobs, now=started)
             counts["cron"] += self._index_cron(profile, home, jobs)
             counts["artifact"] += self._index_artifacts(profile, home)
             counts["kanban"] += self._index_kanban(profile, home)
@@ -129,8 +134,10 @@ class Indexer:
                     continue
                 if item["status"] in ("ok", "unchanged"):
                     prev = item["extra"]["hash"]
-                if store.insert_item(self.conn, item, read=self._initial_read(item["ts"])):
+                new_id = store.insert_item(self.conn, item, read=self._initial_read(item["ts"]))
+                if new_id:
                     added += 1
+                    self.events.append({"tag": "created", "item_id": new_id, "source": "cron"})
             self.conn.commit()
         return added
 
@@ -155,16 +162,21 @@ class Indexer:
                 item["ts"] = old["ts"]  # ongoing incident: keep when it started
             if old is None or reopened:
                 added += 1
-            store.upsert_item(self.conn, item, read=backfill and self._initial_read(item["ts"]),
-                              reopen=reopened)
+            row_id = store.upsert_item(self.conn, item, read=backfill and self._initial_read(item["ts"]),
+                                       reopen=reopened)
+            if old is None:
+                self.events.append({"tag": "created", "item_id": row_id, "source": source})
+            elif reopened:
+                self.events.append({"tag": "reopened", "item_id": row_id, "source": source})
         for ref, old in existing.items():
             if ref in seen or old["status"] == "resolved":
                 continue
             self.conn.execute(
-                "UPDATE items SET status='resolved', attention=0, archived=1, summary=?, "
+                "UPDATE items SET status='resolved', attention=0, archived=1, snoozed_until=NULL, summary=?, "
                 "body=body || ? WHERE id=?",
                 (resolved, f"\n\n---\n\n**Resolved** {time.strftime('%a %d %b %H:%M')}: {resolved}",
                  old["id"]))
+            self.events.append({"tag": "resolved", "item_id": old["id"], "source": source})
         self.conn.commit()
         return added
 
@@ -303,7 +315,11 @@ class Indexer:
             item, reopen = sources.artifact_item(mention, profile, existing)
             if existing is None:
                 added += 1
-            store.upsert_item(self.conn, item, read=self._initial_read(item["ts"]), reopen=reopen)
+            row_id = store.upsert_item(self.conn, item, read=self._initial_read(item["ts"]), reopen=reopen)
+            if existing is None:
+                self.events.append({"tag": "created", "item_id": row_id, "source": "artifact"})
+            elif reopen:
+                self.events.append({"tag": "reopened", "item_id": row_id, "source": "artifact"})
             last = max(last, msg_id)
         if mentions:
             store.set_meta(self.conn, key, last)
@@ -347,8 +363,10 @@ class Indexer:
                 continue
             for run_id, item, artifacts, attachments in runs:
                 item["profile"] = profile
-                if store.insert_item(self.conn, item, read=self._initial_read(item["ts"])):
+                new_id = store.insert_item(self.conn, item, read=self._initial_read(item["ts"]))
+                if new_id:
                     added += 1
+                    self.events.append({"tag": "created", "item_id": new_id, "source": "kanban"})
                 for path in artifacts:
                     self._kanban_artifact(profile, board, item, os.path.realpath(os.path.expanduser(path)))
                 for att in attachments:
