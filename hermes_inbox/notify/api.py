@@ -20,7 +20,7 @@ from . import (
     windows,
 )
 
-VALID_SOURCES = ("scheduler", "delegation", "process", "kanban", "artifact", "note", "source_health")
+VALID_SOURCES = ("scheduler", "delegation", "process", "kanban", "artifact", "note", "delivery", "source_health")
 
 
 def _bump_rules_version(conn: sqlite3.Connection, app=None) -> int:

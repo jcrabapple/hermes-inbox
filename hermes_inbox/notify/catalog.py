@@ -45,6 +45,8 @@ def _token_kind(token: str) -> str:
         return "local"
     if low in ("origin", "all", "inbox"):
         return low
+    if low in ("hermes_inbox", "hermes-inbox") or low.startswith(("hermes_inbox:", "hermes-inbox:")):
+        return "hermes_inbox"
     if low == "bot-chat" or low.startswith("bot-chat:"):
         return "bot-chat"
     if ":" in low:
@@ -239,7 +241,21 @@ def classify_job(
     # R2: Current deliver has any non-local token.
     if not is_local_only:
         kinds = [_token_kind(t) for t in non_local_tokens]
-        if any(k not in ("inbox", "bot-chat", "origin", "all") for k in kinds):
+        other_external = [k for k in kinds if k not in ("inbox", "bot-chat", "origin", "all", "hermes_inbox")]
+        if "hermes_inbox" in kinds and not other_external:
+            # Delivered directly to Hermes Inbox as source='delivery': keep the raw source='cron'
+            # run transcript in failures-only mode so it never double-notifies on success.
+            return {
+                "inferred_class": "explicit",
+                "class_reason": "deliver_hermes_inbox",
+                "class_confidence": "high",
+                "suggested_mode": "failures",
+                "deliver_norm": deliver_norm,
+                "also_delivers_to": also_delivers_to,
+                "delivers_to_inbox": delivers_to_inbox,
+                "failure_lane": failure_lane,
+            }
+        if other_external:
             reason = "deliver_external"
         elif "bot-chat" in kinds:
             reason = "deliver_bot_chat"
@@ -472,9 +488,9 @@ def effective_job_policy(
     if rule_mode:
         eff_mode = rule_mode
         mode_source = "rule"
-    elif class_source == "auto" and cat.get("class_reason") == "ops_pack_demoted" and cat.get("suggested_mode"):
+    elif class_source == "auto" and cat.get("class_reason") in ("ops_pack_demoted", "deliver_hermes_inbox") and cat.get("suggested_mode"):
         eff_mode = cat["suggested_mode"]
-        mode_source = "ops_pack"
+        mode_source = "hermes_inbox" if cat.get("class_reason") == "deliver_hermes_inbox" else "ops_pack"
     else:
         eff_mode = default_explicit if eff_class == "explicit" else default_silent
         mode_source = "default"

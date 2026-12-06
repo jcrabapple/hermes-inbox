@@ -42,6 +42,10 @@ SOURCE_DEFAULTS = {
     ("note", "note_error"): "immediate",
     ("note", "note_warning"): "immediate",
     ("note", "note_info"): "inbox_only",
+    ("delivery", "delivery_digest"): "immediate",
+    ("delivery", "delivery_report"): "immediate",
+    ("delivery", "delivery_alert"): "immediate",
+    ("delivery", "delivery_item"): "immediate",
     ("source_health", "source_unreadable"): "immediate",
 }
 
@@ -182,6 +186,16 @@ def classify_item_outcome(item: dict, job_priority: str = "normal") -> tuple[str
         if level in ("warning", "attention"):
             return "note_warning", "attention", "alerts_failures"
         return "note_info", "info", "cron_results"
+
+    if src == "delivery":
+        cat = str(extra.get("category") or status or "report").lower()
+        if cat == "alert" or attention:
+            return "delivery_alert", "attention", "alerts_failures"
+        if cat == "digest":
+            return "delivery_digest", "info", "digests"
+        if cat in ("report", "briefing"):
+            return "delivery_report", "info", "cron_results"
+        return "delivery_item", "info", "cron_results"
 
     return status or "info", "info", "cron_results"
 

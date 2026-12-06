@@ -59,7 +59,7 @@ def lane_expr_sql(conn: sqlite3.Connection | None = None, alias: str = "items") 
     eff_mode = (
         f"COALESCE("
         f"(SELECT jr.mode FROM job_rules jr WHERE jr.profile={alias}.profile AND jr.job_id={alias}.group_key), "
-        f"(SELECT CASE WHEN jc.class_reason='ops_pack_demoted' AND jc.suggested_mode IS NOT NULL "
+        f"(SELECT CASE WHEN jc.class_reason IN ('ops_pack_demoted', 'deliver_hermes_inbox') AND jc.suggested_mode IS NOT NULL "
         f"AND (SELECT jr2.class_override FROM job_rules jr2 WHERE jr2.profile={alias}.profile AND jr2.job_id={alias}.group_key) IS NULL "
         f"THEN jc.suggested_mode ELSE NULL END "
         f"FROM job_catalog jc WHERE jc.profile={alias}.profile AND jc.job_id={alias}.group_key), "
@@ -86,7 +86,7 @@ def lane_expr_sql(conn: sqlite3.Connection | None = None, alias: str = "items") 
             CASE WHEN {alias}.status = 'resolved' THEN 'activity'
                  WHEN ({eff_mode}) = 'quiet' THEN 'activity'
                  ELSE 'results' END
-        WHEN {alias}.source IN ('delegation', 'kanban', 'artifact', 'note') THEN
+        WHEN {alias}.source IN ('delegation', 'kanban', 'artifact', 'note', 'delivery') THEN
             CASE WHEN {alias}.status = 'resolved' THEN 'activity'
                  WHEN {alias}.noise = 1 THEN 'activity'
                  ELSE 'results' END

@@ -1,0 +1,26 @@
+name: hermes-inbox-delivery
+label: Hermes Inbox
+kind: platform
+version: 1.0.0
+description: >
+  First-class cron delivery target and agent tool for Hermes Inbox.
+  Delivers rich HTML/CSS and Markdown digests, reports, and briefings directly
+  into the dedicated Digests & Reports section of Hermes Inbox (kept separate
+  from cron run logs and delivery confirmations).
+author: Jason Crabapple
+provides_tools:
+  - hermes_inbox_deliver
+provides_hooks: []
+optional_env:
+  - name: HERMES_INBOX_URL
+    description: "Hermes Inbox server base URL (default: http://127.0.0.1:8941)"
+    prompt: "Hermes Inbox server URL"
+    password: false
+  - name: HERMES_INBOX_TOKEN
+    description: "Hermes Inbox master bearer token (optional — auto-reads ~/.config/hermes-inbox/token)"
+    prompt: "Hermes Inbox token (or empty to auto-read)"
+    password: true
+  - name: HERMES_INBOX_HOME_CHANNEL
+    description: "Default category/group for bare --deliver hermes_inbox (default: report; e.g. digest, report, briefing)"
+    prompt: "Default delivery category (digest|report|briefing)"
+    password: false

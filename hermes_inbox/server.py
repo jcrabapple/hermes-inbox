@@ -19,7 +19,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import export, retention, sources, store
+from . import deliveries, export, retention, sources, store
 from . import indexer as indexer_mod
 from .notify import api as notify_api
 from .notify import devices as notify_devices
@@ -92,6 +92,7 @@ VIEW_SQL = {
     "starred": "starred=1 AND " + ACTIVE_SQL,
     "snoozed": "snoozed_until IS NOT NULL AND snoozed_until > strftime('%s','now')",
     "archive": "archived=1",
+    "deliveries": "source='delivery' AND archived=0 AND " + ACTIVE_SQL,
     "all": "1=1",
 }
 
@@ -157,7 +158,8 @@ def row_to_list(row) -> dict:
     d = {k: row[k] for k in LIST_FIELDS}
     extra = json.loads(row["extra"] or "{}")
     d["extra"] = {k: extra.get(k) for k in ("mime", "exists", "kind", "job_id", "origin", "size", "platform",
-                                            "board", "level", "tags") if extra.get(k) is not None}
+                                            "board", "level", "tags", "category", "via", "link")
+                  if extra.get(k) is not None}
     return d
 
 
@@ -420,6 +422,8 @@ def make_handler(app: App):
                 return self.bulk(data)
             if path == "/api/notes":
                 return self.add_note(data)
+            if path == "/api/deliveries":
+                return self.add_delivery(data)
             if path == "/api/reindex":
                 if auth_info.get("kind") == "device":
                     return self._json({"error": "forbidden"}, 403)
@@ -468,6 +472,7 @@ def make_handler(app: App):
                 "starred": one(f"SELECT COUNT(*) FROM items WHERE starred=1 AND {ACTIVE_SQL}"),
                 "snoozed": one(f"SELECT COUNT(*) FROM items WHERE archived=0 AND {VIEW_SQL['snoozed']}"),
                 "archive": one("SELECT COUNT(*) FROM items WHERE archived=1"),
+                "deliveries": one(f"SELECT COUNT(*) FROM items WHERE source='delivery' AND archived=0 AND read=0 AND {ACTIVE_SQL}"),
             }
             sources_ = {r["source"]: {"unread": r["unread"], "total": r["total"]} for r in db.execute(
                 f"SELECT source, SUM(read=0 AND noise=0 AND archived=0 AND {ACTIVE_SQL}) unread, "
@@ -476,7 +481,7 @@ def make_handler(app: App):
                 f"""SELECT source, group_key, group_label, profile, COUNT(*) total,
                           SUM(read=0 AND noise=0 AND archived=0 AND {ACTIVE_SQL}) unread,
                           SUM(attention=1 AND archived=0 AND read=0 AND {ACTIVE_SQL}) attention, MAX(ts) last_ts
-                   FROM items WHERE source IN ('cron','kanban','note')
+                   FROM items WHERE source IN ('cron','kanban','note','delivery')
                    GROUP BY source, group_key, profile ORDER BY MAX(ts) DESC""")]
             # Use the most recent label for each group (job names get renamed).
             for g in groups:
@@ -524,7 +529,7 @@ def make_handler(app: App):
             if d["source"] == "artifact":
                 d["extra"].update(sources.file_facts(d["extra"].get("path", "")))
             # neighbours in the same group (previous/next run of the same job)
-            if d["source"] in ("cron", "kanban"):
+            if d["source"] in ("cron", "kanban", "delivery"):
                 prev_ = app.db().execute("SELECT id, ts, status FROM items WHERE source=? AND group_key=? AND ts<? "
                                          "ORDER BY ts DESC LIMIT 1", (d["source"], d["group_key"], d["ts"])).fetchone()
                 d["prev_in_group"] = dict(prev_) if prev_ else None
@@ -601,6 +606,17 @@ def make_handler(app: App):
             app.db().commit()
             app.watch_tick()
             return self._json({"ok": True, "id": iid}, 201)
+
+        def add_delivery(self, data):
+            if not isinstance(data, dict):
+                return self._json({"error": "json object required"}, 400)
+            try:
+                res = deliveries.ingest_delivery(app.db(), data)
+            except ValueError as exc:
+                return self._json({"error": str(exc)}, 400)
+            app.db().commit()
+            app.watch_tick()
+            return self._json({"ok": True, **res}, 201)
 
         def usage_report(self, params):
             db = app.db()

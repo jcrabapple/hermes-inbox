@@ -31,7 +31,7 @@ import secrets
 import sys
 import time
 
-from . import __version__, export, indexer, retention, sources, store
+from . import __version__, deliveries, export, indexer, retention, sources, store
 
 
 def main(argv=None):
@@ -53,6 +53,22 @@ def main(argv=None):
     p.add_argument("--level", default="info", choices=["info", "attention", "warning", "error"])
     p.add_argument("--group", default="Notes")
     p.add_argument("--link")
+    dl = sub.add_parser("deliver", help="deliver a rich HTML/Markdown report or digest into the Digests section")
+    dl.add_argument("title", nargs="?", default="", help="report/digest title (auto-extracted if omitted)")
+    dl.add_argument("body", nargs="?", help="body content, or - to read stdin")
+    dl.add_argument("-b", "--body-text", dest="body_text")
+    dl.add_argument("-f", "--file", dest="body_file", help="read HTML or Markdown body from a file")
+    dl.add_argument("--html", action="store_true", help="mark payload as text/html")
+    dl.add_argument("--markdown", action="store_true", help="mark payload as text/markdown")
+    dl.add_argument("--content-type", dest="content_type", help="explicit MIME type (e.g. text/html, text/markdown)")
+    dl.add_argument("--category", default="report", choices=list(deliveries.VALID_CATEGORIES))
+    dl.add_argument("--group", help="sender or job display name")
+    dl.add_argument("--job-id", dest="job_id", help="originating Hermes cron job ID")
+    dl.add_argument("--profile", default="default", help="Hermes profile name (default: default)")
+    dl.add_argument("--summary", help="optional plain-text summary override")
+    dl.add_argument("--link", help="optional source URL")
+    dl.add_argument("--attention", action="store_true", help="flag as attention/alert")
+    dl.add_argument("--url", help="deliver over HTTP to a remote hermes-inbox server instead of local DB")
     u = sub.add_parser("usage")
     u.add_argument("--days", type=int, default=30, help="window in days (0 = all time)")
     pr = sub.add_parser("prune")
@@ -62,7 +78,7 @@ def main(argv=None):
     ex = sub.add_parser("export")
     ex.add_argument("--format", choices=["json", "csv"], default="json")
     ex.add_argument("--view", default="all", choices=["inbox", "unread", "attention", "starred", "all", "archive"])
-    ex.add_argument("--source", choices=["cron", "artifact", "kanban", "note"])
+    ex.add_argument("--source", choices=["cron", "artifact", "kanban", "note", "delivery"])
     ex.add_argument("--group", help="job id or board slug")
     ex.add_argument("--since", help="only items newer than this, e.g. 7d, 12h")
     ex.add_argument("--body", action="store_true", help="include full bodies in CSV")
@@ -131,6 +147,51 @@ def main(argv=None):
         })
         conn.commit()
         print(json.dumps({"ok": True, "id": iid}))
+    elif args.cmd == "deliver":
+        if args.body_file:
+            with open(os.path.expanduser(args.body_file), "r", encoding="utf-8", errors="replace") as fh:
+                body = fh.read()
+        else:
+            body = args.body_text if args.body_text is not None else (args.body or "")
+            if body == "-":
+                body = sys.stdin.read()
+        ctype = args.content_type
+        if not ctype:
+            if args.html or (args.body_file and args.body_file.lower().endswith((".html", ".htm"))):
+                ctype = "text/html"
+            elif args.markdown or (args.body_file and args.body_file.lower().endswith(".md")):
+                ctype = "text/markdown"
+        payload = {
+            "title": args.title,
+            "body": body,
+            "content_type": ctype,
+            "category": args.category,
+            "group": args.group,
+            "job_id": args.job_id,
+            "profile": args.profile,
+            "summary": args.summary,
+            "link": args.link,
+            "attention": args.attention,
+            "via": "cli",
+        }
+        if args.url:
+            import urllib.request
+            from . import server
+            tok = server.load_token()
+            url = args.url.rstrip("/") + "/api/deliveries"
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(payload).encode("utf-8"),
+                method="POST",
+                headers={"Content-Type": "application/json", "Authorization": f"Bearer {tok}"},
+            )
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                print(resp.read().decode("utf-8"))
+        else:
+            conn = store.connect()
+            res = deliveries.ingest_delivery(conn, payload)
+            conn.commit()
+            print(json.dumps({"ok": True, **res}))
     elif args.cmd == "usage":
         print_usage(store.connect(), args.days)
     elif args.cmd == "prune":
