@@ -371,7 +371,6 @@ def evaluate_candidate(
 
     source = item["source"]
     profile = item.get("profile") or "default"
-    job_id = item.get("group_key") if source in ("cron", "scheduler") else None
     item_id = item.get("id")
     touch_at = float(item.get("touch_at") if item.get("touch_at") is not None else t_now)
     extra = item.get("extra")
@@ -382,10 +381,14 @@ def evaluate_candidate(
             extra = {}
     extra = extra or {}
 
+    job_id = item.get("group_key") if source in ("cron", "scheduler") else None
+    if source == "delivery" and extra.get("job_id"):
+        job_id = str(extra["job_id"]).strip() or None
+
     cat_row = None
     rule_row = None
     policy: dict[str, Any] = {}
-    if source in ("cron", "scheduler") and job_id:
+    if source in ("cron", "scheduler", "delivery") and job_id:
         cat_row = conn.execute(
             "SELECT * FROM job_catalog WHERE profile=? AND job_id=?",
             (profile, job_id),
@@ -643,6 +646,34 @@ def evaluate_candidate(
             trace.append({"gate": "streak", "result": "coalesced_with_run_failed"})
             return finish("suppressed", "coalesced_failure")
 
+    # Coalesce duplicate notifications emitted for the same cron run (delivery_* + cron ok_attention/run_failed).
+    _alert_dedup_window_s = 180.0
+    if kind == "ok_attention" and job_id:
+        dup = conn.execute(
+            """SELECT id, kind FROM notification_events
+               WHERE profile=? AND job_id=? AND source='delivery'
+                 AND kind IN ('delivery_alert', 'delivery_report', 'delivery_digest', 'delivery_item')
+                 AND decision='push' AND created_at >= ?
+               LIMIT 1""",
+            (profile, job_id, t_now - _alert_dedup_window_s),
+        ).fetchone()
+        if dup:
+            trace.append({"gate": "streak", "result": f"coalesced_with_{dup['kind']}"})
+            reason = "coalesced_delivery_alert" if dup["kind"] == "delivery_alert" else "coalesced_delivery"
+            return finish("suppressed", reason)
+
+    if kind in ("delivery_alert", "delivery_report", "delivery_digest", "delivery_item") and job_id:
+        dup = conn.execute(
+            """SELECT id FROM notification_events
+               WHERE profile=? AND job_id=? AND source='cron' AND kind IN ('ok_attention', 'run_failed')
+                 AND decision='push' AND created_at >= ?
+               LIMIT 1""",
+            (profile, job_id, t_now - _alert_dedup_window_s),
+        ).fetchone()
+        if dup:
+            trace.append({"gate": "streak", "result": "coalesced_with_cron_alert"})
+            return finish("suppressed", "coalesced_cron_alert")
+
     if kind in ("run_failed", "job_failing") and job_id:
         collapse = bool(policy.get("collapse_repeat_alerts", 1))
         st_row = conn.execute(
@@ -682,6 +713,17 @@ def evaluate_candidate(
             )
         if pushed_failures_this_pass is not None and kind == "run_failed":
             pushed_failures_this_pass.add((profile, job_id))
+        if kind == "run_failed":
+            dup = conn.execute(
+                """SELECT id FROM notification_events
+                   WHERE profile=? AND job_id=? AND source='delivery' AND kind='delivery_alert'
+                     AND decision='push' AND created_at >= ?
+                   LIMIT 1""",
+                (profile, job_id, t_now - _alert_dedup_window_s),
+            ).fetchone()
+            if dup:
+                trace.append({"gate": "streak", "result": "coalesced_with_delivery_alert"})
+                return finish("suppressed", "coalesced_delivery_alert")
         trace.append({"gate": "streak", "result": f"pass_streak={cur_streak}"})
     else:
         trace.append({"gate": "streak", "result": "pass"})

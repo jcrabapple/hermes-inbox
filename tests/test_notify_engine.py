@@ -290,6 +290,148 @@ class NotificationEngineTests(unittest.TestCase):
         self.conn.commit()
         self.assertEqual(res["pushed"], 1)
 
+    def test_delivery_alert_propagates_job_id_and_coalesces_with_cron_alert(self):
+        t0 = 1_700_000_000.0
+        _seed_job(self.conn, "masto_signup", deliver="hermes_inbox:alert")
+        _seed_device(self.conn, "dev1", created_at=t0 - 100)
+        self._init_baseline(t0)
+
+        # 1. delivery_alert arrives first (via hermes_cron with extra.job_id).
+        store.insert_item(self.conn, {
+            "source": "delivery", "source_ref": "del-1",
+            "title": "Mastodon Signup Monitor", "summary": "@alice needs review",
+            "status": "alert", "attention": True,
+            "group_key": "masto_signup", "group_label": "Mastodon Signup Monitor",
+            "profile": "default", "ts": t0 + 10, "touch_at": t0 + 10,
+            "extra": {"category": "alert", "via": "hermes_cron", "job_id": "masto_signup"},
+        })
+        self.conn.commit()
+        r1 = engine.evaluate_pending(self.conn, t_now=t0 + 12)
+        self.conn.commit()
+        self.assertEqual(r1["pushed"], 1)
+        ev1 = self.conn.execute("SELECT job_id, source, kind, decision FROM notification_events WHERE source='delivery'").fetchone()
+        self.assertEqual((ev1["job_id"], ev1["kind"], ev1["decision"]), ("masto_signup", "delivery_alert", "push"))
+
+        # 2. Matching cron ok_attention arrives 5s later -> suppressed as coalesced_delivery_alert.
+        _add_cron_item(self.conn, "masto_signup", status="ok", attention=True, touch_at=t0 + 15, title="⚠️ NEEDS REVIEW", ref="c-1")
+        r2 = engine.evaluate_pending(self.conn, t_now=t0 + 17)
+        self.conn.commit()
+        self.assertEqual(r2["pushed"], 0)
+        ev2 = self.conn.execute("SELECT decision, reason FROM notification_events WHERE source='cron' AND kind='ok_attention'").fetchone()
+        self.assertEqual((ev2["decision"], ev2["reason"]), ("suppressed", "coalesced_delivery_alert"))
+
+        # 3. After >180s window, reverse order (cron first, delivery_alert second) coalesces the other way.
+        _add_cron_item(self.conn, "masto_signup", status="ok", attention=True, touch_at=t0 + 300, title="⚠️ NEEDS REVIEW 2", ref="c-2")
+        r3 = engine.evaluate_pending(self.conn, t_now=t0 + 302)
+        self.conn.commit()
+        self.assertEqual(r3["pushed"], 1)
+
+        store.insert_item(self.conn, {
+            "source": "delivery", "source_ref": "del-2",
+            "title": "Mastodon Signup Monitor", "summary": "@bob needs review",
+            "status": "alert", "attention": True,
+            "group_key": "masto_signup", "group_label": "Mastodon Signup Monitor",
+            "profile": "default", "ts": t0 + 305, "touch_at": t0 + 305,
+            "extra": {"category": "alert", "via": "hermes_cron", "job_id": "masto_signup"},
+        })
+        self.conn.commit()
+        r4 = engine.evaluate_pending(self.conn, t_now=t0 + 307)
+        self.conn.commit()
+        self.assertEqual(r4["pushed"], 0)
+        ev4 = self.conn.execute("SELECT decision, reason FROM notification_events WHERE item_id=(SELECT id FROM items WHERE source_ref='del-2')").fetchone()
+        self.assertEqual((ev4["decision"], ev4["reason"]), ("suppressed", "coalesced_cron_alert"))
+
+        # 4. Mute 4h on the job also suppresses subsequent delivery_alert pushes.
+        self.conn.execute(
+            "INSERT INTO job_rules(profile, job_id, mode, mute_until, updated_at) VALUES('default', 'masto_signup', 'failures', ?, ?)",
+            (t0 + 14400, t0 + 600),
+        )
+        store.insert_item(self.conn, {
+            "source": "delivery", "source_ref": "del-3",
+            "title": "Mastodon Signup Monitor", "summary": "@carol needs review",
+            "status": "alert", "attention": True,
+            "group_key": "masto_signup", "group_label": "Mastodon Signup Monitor",
+            "profile": "default", "ts": t0 + 605, "touch_at": t0 + 605,
+            "extra": {"category": "alert", "via": "hermes_cron", "job_id": "masto_signup"},
+        })
+        self.conn.commit()
+        r5 = engine.evaluate_pending(self.conn, t_now=t0 + 607)
+        self.conn.commit()
+        self.assertEqual(r5["pushed"], 0)
+        ev5 = self.conn.execute("SELECT decision, reason FROM notification_events WHERE item_id=(SELECT id FROM items WHERE source_ref='del-3')").fetchone()
+        self.assertEqual((ev5["decision"], ev5["reason"]), ("suppressed", "muted"))
+
+        # 5. run_failed after delivery_alert suppresses duplicate push while still tracking notify_state for recovery.
+        self.conn.execute("UPDATE job_rules SET mute_until=NULL WHERE job_id='masto_signup'")
+        store.insert_item(self.conn, {
+            "source": "delivery", "source_ref": "del-4",
+            "title": "Mastodon Signup Monitor", "summary": "failed",
+            "status": "alert", "attention": True,
+            "group_key": "masto_signup", "group_label": "Mastodon Signup Monitor",
+            "profile": "default", "ts": t0 + 900, "touch_at": t0 + 900,
+            "extra": {"category": "alert", "via": "hermes_cron", "job_id": "masto_signup"},
+        })
+        self.conn.commit()
+        self.assertEqual(engine.evaluate_pending(self.conn, t_now=t0 + 902)["pushed"], 1)
+
+        _add_cron_item(self.conn, "masto_signup", status="failed", attention=True, touch_at=t0 + 905, ref="f-1")
+        r6 = engine.evaluate_pending(self.conn, t_now=t0 + 907)
+        self.conn.commit()
+        self.assertEqual(r6["pushed"], 0)
+        ev6 = self.conn.execute("SELECT decision, reason FROM notification_events WHERE item_id=(SELECT id FROM items WHERE source_ref='f-1')").fetchone()
+        self.assertEqual((ev6["decision"], ev6["reason"]), ("suppressed", "coalesced_delivery_alert"))
+        st = self.conn.execute("SELECT active FROM notify_state WHERE profile='default' AND job_id='masto_signup' AND kind='run_failed'").fetchone()
+        self.assertEqual(st["active"], 1)
+
+    def test_delivery_report_coalesces_with_cron_ok_attention(self):
+        t0 = 1_700_000_000.0
+        _seed_job(self.conn, "log_review", deliver="hermes_inbox")
+        _seed_device(self.conn, "dev1", created_at=t0 - 100)
+        self._init_baseline(t0)
+
+        # 1. delivery_report arrives first (default category='report' from deliver='hermes_inbox').
+        store.insert_item(self.conn, {
+            "source": "delivery", "source_ref": "rep-1",
+            "title": "Nightly Cron Job Log Review", "summary": "Host: aurora · ACTIVE | 1",
+            "status": "report", "attention": False,
+            "group_key": "log_review", "group_label": "Nightly Cron Job Log Review",
+            "profile": "default", "ts": t0 + 10, "touch_at": t0 + 10,
+            "extra": {"category": "report", "via": "hermes_cron", "job_id": "log_review"},
+        })
+        self.conn.commit()
+        r1 = engine.evaluate_pending(self.conn, t_now=t0 + 12)
+        self.conn.commit()
+        self.assertEqual(r1["pushed"], 1)
+
+        # 2. Matching cron ok_attention arrives 21s later -> suppressed as coalesced_delivery.
+        _add_cron_item(self.conn, "log_review", status="ok", attention=True, touch_at=t0 + 31, title="Health Review", ref="lr-1")
+        r2 = engine.evaluate_pending(self.conn, t_now=t0 + 33)
+        self.conn.commit()
+        self.assertEqual(r2["pushed"], 0)
+        ev2 = self.conn.execute("SELECT decision, reason FROM notification_events WHERE item_id=(SELECT id FROM items WHERE source_ref='lr-1')").fetchone()
+        self.assertEqual((ev2["decision"], ev2["reason"]), ("suppressed", "coalesced_delivery"))
+
+        # 3. Reverse order (cron ok_attention first, delivery_report second) coalesces the other way.
+        _add_cron_item(self.conn, "log_review", status="ok", attention=True, touch_at=t0 + 300, title="Health Review 2", ref="lr-2")
+        r3 = engine.evaluate_pending(self.conn, t_now=t0 + 302)
+        self.conn.commit()
+        self.assertEqual(r3["pushed"], 1)
+
+        store.insert_item(self.conn, {
+            "source": "delivery", "source_ref": "rep-2",
+            "title": "Nightly Cron Job Log Review", "summary": "Host: aurora · ACTIVE | 1",
+            "status": "report", "attention": False,
+            "group_key": "log_review", "group_label": "Nightly Cron Job Log Review",
+            "profile": "default", "ts": t0 + 305, "touch_at": t0 + 305,
+            "extra": {"category": "report", "via": "hermes_cron", "job_id": "log_review"},
+        })
+        self.conn.commit()
+        r4 = engine.evaluate_pending(self.conn, t_now=t0 + 307)
+        self.conn.commit()
+        self.assertEqual(r4["pushed"], 0)
+        ev4 = self.conn.execute("SELECT decision, reason FROM notification_events WHERE item_id=(SELECT id FROM items WHERE source_ref='rep-2')").fetchone()
+        self.assertEqual((ev4["decision"], ev4["reason"]), ("suppressed", "coalesced_cron_alert"))
+
 
 if __name__ == "__main__":
     unittest.main()
