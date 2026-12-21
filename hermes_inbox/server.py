@@ -19,6 +19,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from . import chat as chat_mod
 from . import deliveries, export, retention, sources, store
 from . import indexer as indexer_mod
 from .notify import api as notify_api
@@ -180,6 +181,8 @@ class App:
         self.fingerprint = indexer_mod.fingerprint(self.root)
         self._last_touch = 0.0
         store.connect(db_path).close()
+        self.chat = chat_mod.ChatManager(self.open_db, self.root, notify_cb=self.sse_broker.notify)
+        self.chat.recover_stale()
 
     def open_db(self):
         return store.connect(self.db_path)
@@ -384,6 +387,9 @@ def make_handler(app: App):
             m = re.fullmatch(r"/api/items/(\d+)/file", path)
             if m:
                 return self.serve_file(int(m.group(1)), params)
+            m = re.fullmatch(r"/api/items/(\d+)/chat", path)
+            if m:
+                return self.get_item_chat(int(m.group(1)))
             if path == "/api/jobs":
                 return self._json(self.jobs())
             if path == "/api/usage":
@@ -418,6 +424,15 @@ def make_handler(app: App):
             m = re.fullmatch(r"/api/items/(\d+)", path)
             if m:
                 return self.update_item(int(m.group(1)), data)
+            m = re.fullmatch(r"/api/items/(\d+)/chat", path)
+            if m:
+                return self.post_item_chat(int(m.group(1)), data)
+            m = re.fullmatch(r"/api/items/(\d+)/chat/cancel", path)
+            if m:
+                return self.cancel_item_chat(int(m.group(1)))
+            m = re.fullmatch(r"/api/items/(\d+)/chat/reset", path)
+            if m:
+                return self.reset_item_chat(int(m.group(1)))
             if path == "/api/bulk":
                 return self.bulk(data)
             if path == "/api/notes":
@@ -520,10 +535,10 @@ def make_handler(app: App):
                                       "models": models}
             return out
 
-        def get_item(self, iid):
+        def _load_item_detail(self, iid):
             row = app.db().execute("SELECT * FROM items WHERE id=?", (iid,)).fetchone()
             if not row:
-                return self._json({"error": "not found"}, 404)
+                return None
             d = dict(row)
             d["extra"] = json.loads(d["extra"] or "{}")
             if d["source"] == "artifact":
@@ -538,7 +553,56 @@ def make_handler(app: App):
                                         (d["prev_in_group"]["id"],)).fetchone()
                 if prow:
                     d["diff"] = sources.diff_bodies(prow["body"], d["body"])
+            d["chat_count"] = chat_mod.count_messages(app.db(), iid)
+            return d
+
+        def get_item(self, iid):
+            d = self._load_item_detail(iid)
+            if not d:
+                return self._json({"error": "not found"}, 404)
             return self._json(d)
+
+        def get_item_chat(self, iid):
+            row = app.db().execute("SELECT id FROM items WHERE id=?", (iid,)).fetchone()
+            if not row:
+                return self._json({"error": "not found"}, 404)
+            return self._json(app.chat.get_thread(app.db(), iid))
+
+        def post_item_chat(self, iid, data):
+            item = self._load_item_detail(iid)
+            if not item:
+                return self._json({"error": "not found"}, 404)
+            try:
+                thread = app.chat.send_message(
+                    iid,
+                    data.get("message") or "",
+                    item=item,
+                    diff=item.get("diff"),
+                )
+            except ValueError as exc:
+                return self._json({"error": str(exc)}, 400)
+            except chat_mod.ChatBusyError as exc:
+                return self._json({"error": str(exc)}, 409)
+            except chat_mod.ChatNotConfiguredError as exc:
+                return self._json({"error": str(exc)}, 503)
+            return self._json(thread, 202)
+
+        def cancel_item_chat(self, iid):
+            row = app.db().execute("SELECT id FROM items WHERE id=?", (iid,)).fetchone()
+            if not row:
+                return self._json({"error": "not found"}, 404)
+            cancelled = app.chat.cancel(iid)
+            return self._json({"ok": True, "cancelled": cancelled})
+
+        def reset_item_chat(self, iid):
+            row = app.db().execute("SELECT id FROM items WHERE id=?", (iid,)).fetchone()
+            if not row:
+                return self._json({"error": "not found"}, 404)
+            try:
+                app.chat.reset(app.db(), iid)
+            except chat_mod.ChatBusyError as exc:
+                return self._json({"error": str(exc)}, 409)
+            return self._json({"ok": True})
 
         def update_item(self, iid, data):
             sets, args = [], []
@@ -790,5 +854,6 @@ def serve(host: str, port: int, db_path: Path | None = None, root: Path | None =
         httpd.serve_forever()
     finally:
         stop.set()
+        app.chat.shutdown()
         app.sse_broker.shutdown()
         httpd.server_close()

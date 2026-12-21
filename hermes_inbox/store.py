@@ -67,6 +67,29 @@ CREATE TABLE IF NOT EXISTS tombstones (
     pruned_at  REAL NOT NULL,
     PRIMARY KEY (source, source_ref)
 );
+
+CREATE TABLE IF NOT EXISTS item_chats (
+    item_id    INTEGER PRIMARY KEY,
+    session_id TEXT NOT NULL DEFAULT '',
+    profile    TEXT NOT NULL DEFAULT 'default',
+    status     TEXT NOT NULL DEFAULT 'idle',
+    error      TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS item_chat_messages (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_id     INTEGER NOT NULL,
+    role        TEXT NOT NULL,
+    content     TEXT NOT NULL DEFAULT '',
+    tools_json  TEXT NOT NULL DEFAULT '[]',
+    duration_ms INTEGER,
+    tokens_in   INTEGER,
+    tokens_out  INTEGER,
+    created_at  REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_item ON item_chat_messages(item_id, id ASC);
 """
 
 from .notify import schema as notify_schema

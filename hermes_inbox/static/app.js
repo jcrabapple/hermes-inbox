@@ -548,10 +548,16 @@ function renderItem(it) {
       <span class="from">${icon(src.icon)}${esc(it.group_label || src.label)}</span>
       <span>${esc(fullTime(it.ts))}</span>
       ${tags.join('')}
+      <button type="button" class="btn chat-toggle-btn" id="btn-chat-toggle">${icon('chat')}Chat about this${it.chat_count ? ` (${it.chat_count})` : ''}</button>
     </div>
+    <section class="item-chat" id="item-chat" hidden></section>
     ${body}`;
   el.dataset.id = it.id;
   el._item = it;
+  stopChatPoll();
+  const chatBtn = $('#btn-chat-toggle');
+  if (chatBtn) chatBtn.onclick = () => toggleItemChat(it.id);
+  if (it.chat_count > 0) openItemChat(it.id, false);
   if (it.source === 'cron') {
     // The subject is the report's first line; don't print it twice. Agents sometimes
     // wrap the title into a longer first body line ("Title — more"), so also strip that.
@@ -604,6 +610,106 @@ async function hydrateTextPreview(it) {
     if (it.extra.mime === 'text/markdown') slot.innerHTML = md(text);
     else slot.outerHTML = `<pre>${esc(text)}</pre>`;
   } catch (e) { slot.innerHTML = `<p class="muted">Preview failed: ${esc(e.message)}</p>`; }
+}
+
+/* ── item chat ("Chat about this") ───────────────── */
+let chatPollTimer = null;
+function stopChatPoll() {
+  if (chatPollTimer) { clearTimeout(chatPollTimer); chatPollTimer = null; }
+}
+function toggleItemChat(itemId) {
+  const box = $('#item-chat'); if (!box) return;
+  if (!box.hidden) { box.hidden = true; stopChatPoll(); return; }
+  openItemChat(itemId, true);
+}
+async function openItemChat(itemId, focusInput = false) {
+  const box = $('#item-chat'); if (!box) return;
+  box.hidden = false;
+  if (!box.dataset.loaded) box.innerHTML = '<p class="muted">Loading chat…</p>';
+  try {
+    const data = await api(`/api/items/${itemId}/chat`);
+    if ($('#item').dataset.id !== String(itemId)) return;
+    box.dataset.loaded = '1';
+    renderItemChat(itemId, data, focusInput);
+    stopChatPoll();
+    if (data.status === 'running') {
+      chatPollTimer = setTimeout(() => openItemChat(itemId, false), 1500);
+    }
+  } catch (e) {
+    box.innerHTML = `<p class="muted">Chat unavailable: ${esc(e.message)}</p>`;
+  }
+}
+function renderItemChat(itemId, data, focusInput) {
+  const box = $('#item-chat'); if (!box) return;
+  const prevInput = box.querySelector('textarea')?.value || '';
+  const running = data.status === 'running';
+  const msgs = (data.messages || []).map((m) => {
+    const body = m.role === 'assistant' ? `<div class="md">${md(m.content)}</div>` : esc(m.content);
+    const tools = (m.tools && m.tools.length)
+      ? `<div class="chat-tools">${m.tools.map((t) => `<span class="chat-tool">${esc(t.name)}${t.duration_ms ? ` · ${(t.duration_ms / 1000).toFixed(1)}s` : ''}</span>`).join('')}</div>`
+      : '';
+    return `<div class="chat-msg ${esc(m.role)}">${body}${tools}</div>`;
+  }).join('');
+  let liveHtml = '';
+  if (running) {
+    const live = data.live || {};
+    const toolPills = (live.tools || []).map((t) => `<span class="chat-tool">${esc(t.name)} (${esc(t.status)})</span>`).join('');
+    liveHtml = `<div class="chat-live"><strong>Hermes is working…</strong>`
+      + (toolPills ? `<div class="chat-tools">${toolPills}</div>` : '')
+      + (live.streaming_text ? `<div class="md" style="margin-top:8px">${md(live.streaming_text)}</div>` : '')
+      + `</div>`;
+  }
+  const emptyHint = (!data.messages || !data.messages.length) && !running
+    ? '<p class="muted" style="margin:0 0 10px">Ask Hermes to explain, summarize, or take action on this item.</p>'
+    : '';
+  box.innerHTML = `<div class="chat-head">
+      <h2>${icon('chat')}Chat about this</h2>
+      <div class="chat-head-actions">
+        ${running ? '<button type="button" class="btn" data-chat-act="cancel">Stop</button>' : ''}
+        ${!running && data.messages && data.messages.length ? '<button type="button" class="btn" data-chat-act="reset">Reset</button>' : ''}
+        <button type="button" class="btn" data-chat-act="close">Hide</button>
+      </div>
+    </div>
+    ${emptyHint}
+    <div class="chat-msgs" id="chat-msgs">${msgs}${liveHtml}</div>
+    <form class="chat-form" id="chat-form">
+      <textarea placeholder="Ask Hermes about this item…" ${running ? 'disabled' : ''}>${esc(prevInput)}</textarea>
+      <button type="submit" class="btn" ${running ? 'disabled' : ''}>Send</button>
+    </form>`;
+  const btn = $('#btn-chat-toggle');
+  if (btn) btn.innerHTML = `${icon('chat')}Chat about this${data.messages?.length ? ` (${data.messages.length})` : ''}`;
+  const msgsEl = $('#chat-msgs');
+  if (msgsEl) msgsEl.scrollTop = msgsEl.scrollHeight;
+  const form = $('#chat-form');
+  const ta = form?.querySelector('textarea');
+  if (ta) {
+    ta.addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); form.requestSubmit(); }
+    });
+    if (focusInput && !running) ta.focus();
+  }
+  if (form) {
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const text = (ta?.value || '').trim();
+      if (!text || running) return;
+      ta.value = '';
+      try {
+        const res = await post(`/api/items/${itemId}/chat`, { message: text });
+        renderItemChat(itemId, res, false);
+        stopChatPoll();
+        if (res.status === 'running') chatPollTimer = setTimeout(() => openItemChat(itemId, false), 1500);
+      } catch (err) { toast(`Chat failed: ${err.message}`); }
+    };
+  }
+  box.querySelectorAll('[data-chat-act]').forEach((b) => {
+    b.onclick = async () => {
+      const a = b.dataset.chatAct;
+      if (a === 'close') { box.hidden = true; stopChatPoll(); }
+      else if (a === 'cancel') { await post(`/api/items/${itemId}/chat/cancel`, {}); openItemChat(itemId, false); }
+      else if (a === 'reset') { await post(`/api/items/${itemId}/chat/reset`, {}); openItemChat(itemId, true); }
+    };
+  });
 }
 
 /* ── usage, cost and storage ─────────────────────── */
