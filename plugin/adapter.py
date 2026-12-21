@@ -198,6 +198,7 @@ class HermesInboxAdapter(BasePlatformAdapter):
     """Outbound-only Hermes Inbox delivery adapter (zero inbound polling)."""
 
     supports_async_delivery = True
+    splits_long_messages = True  # Accept full reports/digests without 4000-char gateway truncation
 
     def __init__(self, config: PlatformConfig):
         super().__init__(config, Platform(PLATFORM_NAME))
